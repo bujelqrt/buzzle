@@ -38,6 +38,7 @@ const PLATFORM_LABEL = {
   bilibili: "Bilibili",
   douyin: "Douyin",
   rednote: "RedNote",
+  snackvideo: "SnackVideo",
 };
 
 function formatDuration(seconds) {
@@ -185,6 +186,9 @@ export default function Home() {
   const [thumbFailed, setThumbFailed] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [captionTruncated, setCaptionTruncated] = useState(false);
+  const [captionExpanded, setCaptionExpanded] = useState(false);
+  const [copiedTitle, setCopiedTitle] = useState(false);
+  const copyTimerRef = useRef(null);
   const inputRef = useRef(null);
   const videoRef = useRef(null);
   const captionRef = useRef(null);
@@ -248,6 +252,8 @@ export default function Home() {
   useEffect(() => {
     const node = captionRef.current;
     setCaptionTruncated(false);
+    setCaptionExpanded(false);
+    setCopiedTitle(false);
     if (!node) return undefined;
     const measure = () => setCaptionTruncated(node.scrollHeight > node.clientHeight + 1);
     measure();
@@ -255,6 +261,24 @@ export default function Home() {
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
   }, [result]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  async function handleCopyCaption(text) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedTitle(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedTitle(false), 1500);
+    } catch {
+      /* clipboard ditolak browser */
+    }
+  }
 
   useEffect(() => {
     if (!expiresAt) return undefined;
@@ -648,27 +672,37 @@ export default function Home() {
                 </span>
               </div>
 
-              <h2 ref={captionRef} className="result__caption" title={result.title || ""}>
-                {result.title || "Tanpa judul"}
+              <h2
+                ref={captionRef}
+                className={
+                  captionExpanded ? "result__caption result__caption--expanded" : "result__caption"
+                }
+                title={result.description || result.title || ""}
+              >
+                {result.description || result.title || "Tanpa judul"}
               </h2>
 
-              {result.title && (
+              {(result.description || result.title) && (
                 <div className="title-actions">
-                  {(result.title.length > 140 || captionTruncated) && (
+                  {((result.description || result.title || "").length > 140 ||
+                    captionTruncated ||
+                    captionExpanded) && (
                     <button
+                      type="button"
                       className="btn btn--text"
-                      aria-label="Baca selengkapnya"
-                      onClick={() => window.open(result.url, "_blank")}
+                      aria-expanded={captionExpanded}
+                      onClick={() => setCaptionExpanded((prev) => !prev)}
                     >
-                      Selengkapnya
+                      {captionExpanded ? "Lebih sedikit" : "Selengkapnya"}
                     </button>
                   )}
                   <button
+                    type="button"
                     className="btn btn--ghost btn--icon btn--icon-sm"
-                    aria-label="Salin teks"
-                    onClick={() => navigator.clipboard.writeText(result.title || "")}
+                    aria-label={copiedTitle ? "Teks tersalin" : "Salin teks"}
+                    onClick={() => handleCopyCaption(result.description || result.title || "")}
                   >
-                    <Icon name="copy" size={15} />
+                    <Icon name={copiedTitle ? "check" : "copy"} size={15} />
                   </button>
                 </div>
               )}

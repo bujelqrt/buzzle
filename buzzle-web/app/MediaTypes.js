@@ -7,7 +7,7 @@ const MEDIA_CARDS = [
     id: "video",
     title: "Video & Reels",
     tag: "HD · TANPA LOGIN",
-    desc: "TikTok, Instagram, YouTube, X, Facebook, Bilibili, Threads, Douyin, dan RedNote.",
+    desc: "TikTok, Instagram, YouTube, X, Facebook, Bilibili, Threads, Douyin, RedNote, dan SnackVideo.",
     icon: (
       <>
         <polygon points="23 7 16 12 23 17 23 7" />

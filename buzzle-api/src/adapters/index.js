@@ -9,6 +9,7 @@ import * as soundcloud from "./soundcloud.js";
 import * as mediafire from "./mediafire.js";
 import * as bilibili from "./bilibili.js";
 import * as threads from "./threads.js";
+import * as snackvideo from "./snackvideo.js";
 
 export const adapters = {
   tiktok,
@@ -22,4 +23,5 @@ export const adapters = {
   soundcloud,
   mediafire,
   bilibili,
+  snackvideo,
 };

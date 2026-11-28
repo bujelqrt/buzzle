@@ -865,6 +865,13 @@ label {
   overflow-wrap: anywhere;
 }
 
+.result__caption--expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+  white-space: pre-line;
+}
+
 .title-actions {
   display: flex;
   align-items: center;

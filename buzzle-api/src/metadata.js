@@ -12,6 +12,7 @@ export const REFERERS = {
   bilibili: "https://www.bilibili.tv/",
   douyin: "https://www.douyin.com/",
   rednote: "https://www.rednote.com/",
+  snackvideo: "https://www.snackvideo.com/",
 };
 
 const TRACKING_PARAMS = new Set([

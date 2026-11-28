@@ -25,8 +25,8 @@ export default function DisclaimerPage() {
       <h2>Tidak berafiliasi</h2>
       <p>
         Situs ini tidak berafiliasi dengan TikTok, Instagram, Threads, X,
-        Facebook, YouTube, SoundCloud, MediaFire, Bilibili, Douyin, atau
-        RedNote. Semua merek dagang milik pemiliknya masing-masing.
+        Facebook, YouTube, SoundCloud, MediaFire, Bilibili, Douyin, RedNote,
+        atau SnackVideo. Semua merek dagang milik pemiliknya masing-masing.
       </p>
 
       <h2>Layanan pihak ketiga</h2>

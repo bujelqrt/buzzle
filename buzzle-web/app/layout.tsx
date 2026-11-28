@@ -24,7 +24,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: "Buzzle - Downloader Media",
   description:
-    "Periksa link dan unduh video, audio, gambar, atau file dari TikTok, Instagram, Threads, X, Facebook, YouTube, SoundCloud, MediaFire, Bilibili, Douyin, dan RedNote.",
+    "Periksa link dan unduh video, audio, gambar, atau file dari TikTok, Instagram, Threads, X, Facebook, YouTube, SoundCloud, MediaFire, Bilibili, Douyin, RedNote, dan SnackVideo.",
   alternates: {
     canonical: "/",
   },

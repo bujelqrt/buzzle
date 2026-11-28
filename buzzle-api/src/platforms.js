@@ -10,6 +10,7 @@ export const PLATFORM_INFO = [
   { id: "bilibili", name: "Bilibili" },
   { id: "douyin", name: "Douyin" },
   { id: "rednote", name: "RedNote" },
+  { id: "snackvideo", name: "SnackVideo" },
 ];
 
 export const PLATFORMS = {
@@ -100,6 +101,17 @@ export const PLATFORMS = {
       "biliintl.com",
     ],
   },
+  snackvideo: {
+    hosts: ["snackvideo.com", "sck.io", "kwai-video.com", "kw.ai"],
+    media: [
+      "kwai.net",
+      "kwcdn.com",
+      "kwimgs.com",
+      "yximgs.com",
+      "snackvideo.com",
+      "kuaishou.com",
+    ],
+  },
 };
 
 const SHORT_LINK_HOSTS = [
@@ -113,6 +125,9 @@ const SHORT_LINK_HOSTS = [
   "youtu.be",
   "on.soundcloud.com",
   "snd.sc",
+  "sck.io",
+  "s.snackvideo.com",
+  "kw.ai",
   "bili.im",
   "b23.tv",
   "b23.wtf",
