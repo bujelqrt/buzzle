@@ -1,6 +1,5 @@
 import * as scraper from "../scrapers/x.js";
 import { AppError } from "../errors.js";
-import { config } from "../config.js";
 import { extOf, firstLine, qualityOfHeight } from "./common.js";
 import { normalizeHashtags } from "../metadata.js";
 
@@ -8,11 +7,6 @@ export const platform = "x";
 const REFERER = "https://x.com/";
 
 export async function resolve(url) {
-  if (!config.allowThirdPartyFallback) {
-    // Scraper X sepenuhnya bergantung pada api.fxtwitter.com.
-    throw new AppError("UNSUPPORTED");
-  }
-
   const post = await scraper.fetch(url);
   const items = [];
   let thumbnail = "";
@@ -28,7 +22,7 @@ export async function resolve(url) {
       items.push({
         type: "video",
         label: videoIndex > 1 ? `Video ${videoIndex}` : "Video",
-        quality: qualityOfHeight(media.height),
+        quality: qualityOfHeight(media.height, media.width),
         width: media.width || null,
         height: media.height || null,
         ext: extOf(media.url, "mp4"),

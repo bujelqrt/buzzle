@@ -25,7 +25,6 @@ export const PLATFORMS = {
       "muscdn.com",
       "snssdk.com",
       "ttwstatic.com",
-      "tikwm.com",
     ],
   },
   instagram: {
@@ -38,7 +37,7 @@ export const PLATFORMS = {
   },
   x: {
     hosts: ["x.com", "twitter.com"],
-    media: ["twimg.com", "video.twimg.com", "x.com", "twitter.com", "fxtwitter.com"],
+    media: ["twimg.com", "video.twimg.com", "x.com", "twitter.com"],
   },
   facebook: {
     hosts: ["facebook.com", "fb.watch", "fb.com", "fb.me"],
