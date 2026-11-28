@@ -1,0 +1,9 @@
+node_modules/
+.next/
+out/
+.env
+.env*.local
+*.log
+*.bak*
+src.bak*
+next-env.d.ts
