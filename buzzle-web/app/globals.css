@@ -865,11 +865,52 @@ label {
   overflow-wrap: anywhere;
 }
 
-.result__caption--expanded {
-  display: block;
-  -webkit-line-clamp: unset;
-  overflow: visible;
+.btn--collapse {
+  gap: 0.35rem;
+}
+
+.collapse__chev {
+  display: inline-flex;
+  align-items: center;
+  transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.collapse__chev--open {
+  transform: rotate(180deg);
+}
+
+.caption-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-top: 0;
+  transition:
+    grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms ease,
+    margin-top 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.caption-panel--open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-top: 0.65rem;
+}
+
+.caption-panel__inner {
+  overflow: hidden;
+}
+
+.caption-panel__text {
+  padding: 0.75rem 0.9rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--muted);
   white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .title-actions {
@@ -1658,6 +1699,77 @@ footer p {
 @media (min-width: 40rem) {
   .wrap {
     padding-top: 3.25rem;
+  }
+}
+
+@media (min-width: 52rem) {
+  .wrap {
+    max-width: 56rem;
+    padding: 3.25rem 1.75rem 2.5rem;
+  }
+
+  footer p {
+    max-width: 56rem;
+  }
+
+  .legal {
+    max-width: 46rem;
+  }
+
+  .intro {
+    max-width: 42rem;
+  }
+
+  form {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: end;
+    gap: 0.75rem;
+  }
+
+  .btn--wide {
+    width: auto;
+    min-width: 148px;
+    margin-top: 0;
+  }
+
+  .result:not(.result--playing) {
+    display: grid;
+    grid-template-columns: 300px minmax(0, 1fr);
+  }
+
+  .result:not(.result--playing) .media,
+  .result:not(.result--playing) .media__frame {
+    height: 100%;
+  }
+
+  .result:not(.result--playing) .media__img {
+    height: 100%;
+    min-height: 210px;
+    aspect-ratio: auto;
+  }
+
+  .result:not(.result--playing) .media__empty {
+    height: 100%;
+    min-height: 210px;
+  }
+
+  .result:not(.result--playing) .result__body {
+    padding: 1.15rem 1.35rem;
+  }
+
+  .result:not(.result--playing) .author__wrap {
+    margin-top: 0;
+  }
+
+  .mtypes__list {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
+  }
+
+  .pgrid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
   }
 }
 

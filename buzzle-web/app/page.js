@@ -163,6 +163,7 @@ const ICON_PATHS = {
   video: <><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></>,
   image: <><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></>,
   file: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></>,
+  chevron: <polyline points="6 9 12 15 18 9"/>,
 };
 function Icon({ name, size = 18 }) {
   return (
@@ -420,6 +421,14 @@ export default function Home() {
     playingKey === null
       ? null
       : items.find((item, index) => itemKeyOf(item, index) === playingKey) || null;
+  const fullCaption = result?.description || result?.title || "";
+  const hasMoreCaption = Boolean(
+    fullCaption &&
+      (fullCaption.length > 140 ||
+        fullCaption.includes("\n") ||
+        captionTruncated ||
+        (result?.description && result?.title && result.description !== result.title))
+  );
 
   return (
     <>
@@ -516,7 +525,10 @@ export default function Home() {
 
         {phase === "success" && result && (
           <div className="result-stack" aria-label="Hasil pemeriksaan">
-            <section className="result" aria-label="Preview dan info media">
+            <section
+              className={playingItem ? "result result--playing" : "result"}
+              aria-label="Preview dan info media"
+            >
               <div className="media">
               {playingItem ? (
                 <div className="media__player">
@@ -672,38 +684,52 @@ export default function Home() {
                 </span>
               </div>
 
-              <h2
-                ref={captionRef}
-                className={
-                  captionExpanded ? "result__caption result__caption--expanded" : "result__caption"
-                }
-                title={result.description || result.title || ""}
-              >
-                {result.description || result.title || "Tanpa judul"}
+              <h2 ref={captionRef} className="result__caption" title={fullCaption}>
+                {result.title || "Tanpa judul"}
               </h2>
 
-              {(result.description || result.title) && (
+              {fullCaption && (
                 <div className="title-actions">
-                  {((result.description || result.title || "").length > 140 ||
-                    captionTruncated ||
-                    captionExpanded) && (
+                  {hasMoreCaption && (
                     <button
                       type="button"
-                      className="btn btn--text"
+                      className="btn btn--ghost btn--collapse"
                       aria-expanded={captionExpanded}
+                      aria-controls="caption-panel"
                       onClick={() => setCaptionExpanded((prev) => !prev)}
                     >
-                      {captionExpanded ? "Lebih sedikit" : "Selengkapnya"}
+                      <span>{captionExpanded ? "Tutup deskripsi" : "Selengkapnya"}</span>
+                      <span
+                        className={
+                          captionExpanded ? "collapse__chev collapse__chev--open" : "collapse__chev"
+                        }
+                      >
+                        <Icon name="chevron" size={15} />
+                      </span>
                     </button>
                   )}
                   <button
                     type="button"
                     className="btn btn--ghost btn--icon btn--icon-sm"
                     aria-label={copiedTitle ? "Teks tersalin" : "Salin teks"}
-                    onClick={() => handleCopyCaption(result.description || result.title || "")}
+                    onClick={() => handleCopyCaption(fullCaption)}
                   >
                     <Icon name={copiedTitle ? "check" : "copy"} size={15} />
                   </button>
+                </div>
+              )}
+
+              {hasMoreCaption && (
+                <div
+                  id="caption-panel"
+                  className={
+                    captionExpanded ? "caption-panel caption-panel--open" : "caption-panel"
+                  }
+                  aria-hidden={!captionExpanded}
+                >
+                  <div className="caption-panel__inner">
+                    <p className="caption-panel__text">{fullCaption}</p>
+                  </div>
                 </div>
               )}
 
