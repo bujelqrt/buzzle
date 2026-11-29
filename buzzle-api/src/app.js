@@ -22,7 +22,9 @@ import {
   clientIp,
   issueSessionToken,
   recordStrike,
+  uaHash,
   verifySessionToken,
+  verifyTurnstile,
 } from "./anti-scrape.js";
 import {
   REFERERS,
@@ -192,7 +194,7 @@ async function fillMissingSizes(items, platform) {
   clearTimeout(timer);
 }
 
-function withItems(meta, platform, sourceUrl, ip = "") {
+function withItems(meta, platform, sourceUrl, ip = "", uah = "") {
   const title = sanitizeText(meta.title, 300);
   const description = sanitizeText(meta.description, 2000);
   const id = sourceId(platform, sourceUrl);
@@ -228,6 +230,7 @@ function withItems(meta, platform, sourceUrl, ip = "") {
         source: item.source,
         index: index + 1,
         ip,
+        uah,
       }),
       // Stream untuk video/audio langsung dari CDN, serta audio SoundCloud.
       ...(((type === "video" || type === "audio") && item.source?.kind === "url") ||
@@ -501,9 +504,23 @@ export function createApp() {
   });
 
   // 2) Handshake sesi browser untuk mencegah direct fetch / headless burst.
+  // POST /api/session memverifikasi Turnstile di latar belakang agar /api/resolve 0ms delay.
+  app.post("/api/session", sessionLimiter, async (req, res) => {
+    try {
+      assertBrowserRequest(req, { requireCors: true, requireOrigin: true, requireFetchMetadata: true });
+      await verifyTurnstile(req, "resolve");
+      const session = issueSessionToken(req, res, { verified: true });
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ ok: true, ...session });
+    } catch (error) {
+      const appError = toAppError(error);
+      res.status(HTTP_STATUS[appError.code]).json(errorBody(appError.code));
+    }
+  });
+
   app.get("/api/session", sessionLimiter, (req, res) => {
     try {
-      const session = issueSessionToken(req);
+      const session = issueSessionToken(req, res, { verified: false });
       res.setHeader("Cache-Control", "no-store");
       res.json({ ok: true, ...session });
     } catch (error) {
@@ -521,12 +538,14 @@ export function createApp() {
 
     try {
       const ip = clientIp(req);
-      assertBrowserRequest(req, { requireCors: true, requireOrigin: true });
-      verifySessionToken(req);
-
+      assertBrowserRequest(req, { requireCors: true, requireOrigin: true, requireFetchMetadata: true });
       const raw = req.body?.url;
-      if (typeof raw !== "string") throw new AppError("INVALID_URL");
-      const input = raw.trim();
+      const input = typeof raw === "string" ? raw.trim() : "";
+      const sessionInfo = verifySessionToken(req, input);
+      if (!sessionInfo.verified) {
+        await verifyTurnstile(req, "resolve");
+      }
+
       if (!input || input.length > 500) throw new AppError("INVALID_URL");
 
       let parsed;
@@ -572,7 +591,7 @@ export function createApp() {
           await fillMissingSizes(meta.items || [], platform);
           cacheSet(normalized, meta);
         }
-        const payload = withItems(meta, platform, normalized, ip);
+        const payload = withItems(meta, platform, normalized, ip, uaHash(req.get("user-agent")));
         res.json(payload);
       } finally {
         deadline.done();
@@ -898,10 +917,11 @@ export function createApp() {
 
     try {
       const ip = clientIp(req);
-      assertBrowserRequest(req, { requireCors: false, requireOrigin: true });
+      assertBrowserRequest(req, { requireCors: false, requireOrigin: true, requireFetchMetadata: true });
       const entry = getTokenOfKind(String(req.query.token || ""), "download");
       if (!entry) throw new AppError("INVALID_URL");
       if (entry.ip && entry.ip !== ip) throw new AppError("BLOCKED");
+      if (entry.uah && entry.uah !== uaHash(req.get("user-agent"))) throw new AppError("BLOCKED");
       platform = entry.platform;
 
       release = acquireSlot();

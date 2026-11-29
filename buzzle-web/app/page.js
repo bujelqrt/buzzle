@@ -6,8 +6,10 @@ import MediaTypes from "./MediaTypes";
 import PlatformGrid from "./PlatformGrid";
 import ReadingMascot, { HappyMascot } from "../components/ReadingMascot";
 import ScrollFadeUp from "../components/ScrollFadeUp";
+import { getTurnstileToken, revealTurnstileIfPending, solvePow } from "../lib/guard";
 
 const EXPIRY_MS = 10 * 60 * 1000;
+const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "";
 
 const MESSAGES = {
   INVALID_URL: "Link tidak valid. Pastikan diawali https:// dan berasal dari platform yang didukung.",
@@ -193,25 +195,61 @@ export default function Home() {
   const inputRef = useRef(null);
   const videoRef = useRef(null);
   const captionRef = useRef(null);
-  const sessionRef = useRef({ token: "", readyAt: 0, expiresAt: 0 });
+  const sessionRef = useRef({
+    token: "",
+    readyAt: 0,
+    expiresAt: 0,
+    powDifficulty: 12,
+    verified: false,
+  });
+  const sessionPromiseRef = useRef(null);
 
-  async function refreshSession() {
-    if (typeof navigator !== "undefined" && navigator.webdriver) return "";
-    try {
-      const res = await fetch("/api/session", { cache: "no-store" });
-      if (!res.ok) return "";
-      const data = await res.json().catch(() => null);
-      if (!data?.ok || !data.token) return "";
-      const now = Date.now();
-      sessionRef.current = {
-        token: data.token,
-        readyAt: now + (Number(data.minDwellMs) || 600),
-        expiresAt: now + (Number(data.ttlMs) || 240_000) - 10_000,
-      };
-      return data.token;
-    } catch {
-      return "";
-    }
+  function refreshSession({ allowInteractive = false } = {}) {
+    if (typeof navigator !== "undefined" && navigator.webdriver) return Promise.resolve("");
+    if (allowInteractive) revealTurnstileIfPending();
+    if (sessionPromiseRef.current) return sessionPromiseRef.current;
+
+    const job = (async () => {
+      try {
+        let res;
+        if (TURNSTILE_SITE_KEY) {
+          const tsToken = await getTurnstileToken(TURNSTILE_SITE_KEY, "resolve", {
+            allowInteractive,
+          });
+          if (!tsToken) return "";
+          res = await fetch("/api/session", {
+            method: "POST",
+            cache: "no-store",
+            credentials: "same-origin",
+            headers: { "X-Turnstile-Token": tsToken },
+          });
+        } else {
+          res = await fetch("/api/session", {
+            cache: "no-store",
+            credentials: "same-origin",
+          });
+        }
+        if (!res.ok) return "";
+        const data = await res.json().catch(() => null);
+        if (!data?.ok || !data.token) return "";
+        const now = Date.now();
+        sessionRef.current = {
+          token: data.token,
+          readyAt: now + (Number(data.minDwellMs) || 0),
+          expiresAt: now + (Number(data.ttlMs) || 240_000) - 10_000,
+          powDifficulty: Number(data.pow?.difficulty) || 12,
+          verified: Boolean(data.verified),
+        };
+        return data.token;
+      } catch {
+        return "";
+      } finally {
+        if (sessionPromiseRef.current === job) sessionPromiseRef.current = null;
+      }
+    })();
+
+    sessionPromiseRef.current = job;
+    return job;
   }
 
   function stopPreview() {
@@ -244,7 +282,7 @@ export default function Home() {
         if (!cancelled && Array.isArray(data?.platforms)) setPlatforms(data.platforms);
       })
       .catch(() => {});
-    refreshSession();
+    refreshSession({ allowInteractive: false });
     return () => {
       cancelled = true;
     };
@@ -310,25 +348,50 @@ export default function Home() {
     try {
       let sess = sessionRef.current;
       if (!sess.token || Date.now() >= sess.expiresAt) {
-        await refreshSession();
+        await refreshSession({ allowInteractive: true });
         sess = sessionRef.current;
       }
-      const waitMs = sess.readyAt - Date.now();
-      if (waitMs > 0 && waitMs <= 1500) {
-        await new Promise((r) => setTimeout(r, waitMs));
-      }
       const activeSession = sess.token;
-      sessionRef.current = { token: "", readyAt: 0, expiresAt: 0 };
+      const powDifficulty = sess.powDifficulty || 12;
+      const isVerified = Boolean(sess.verified);
+      const waitMs = Math.max(0, Math.min(1500, sess.readyAt - Date.now()));
+      sessionRef.current = { token: "", readyAt: 0, expiresAt: 0, powDifficulty: 12, verified: false };
+
+      if (!activeSession) {
+        setPhase("error");
+        setMessage(MESSAGES.BLOCKED);
+        return;
+      }
+
+      const [proof, turnstileToken] = await Promise.all([
+        solvePow(activeSession, link, powDifficulty),
+        TURNSTILE_SITE_KEY && !isVerified
+          ? getTurnstileToken(TURNSTILE_SITE_KEY, "resolve", { allowInteractive: true })
+          : Promise.resolve(""),
+        waitMs > 0 ? new Promise((r) => setTimeout(r, waitMs)) : Promise.resolve(),
+      ]);
+
+      if (!proof || (TURNSTILE_SITE_KEY && !isVerified && !turnstileToken)) {
+        refreshSession({ allowInteractive: false });
+        setPhase("error");
+        setMessage(MESSAGES.BLOCKED);
+        return;
+      }
+
+      const headers = {
+        "Content-Type": "application/json",
+        "X-Buzzle-Session": activeSession,
+        "X-Buzzle-Proof": proof,
+      };
+      if (turnstileToken) headers["X-Turnstile-Token"] = turnstileToken;
 
       const response = await fetch("/api/resolve", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Buzzle-Session": activeSession,
-        },
+        credentials: "same-origin",
+        headers,
         body: JSON.stringify({ url: link }),
       });
-      refreshSession();
+      refreshSession({ allowInteractive: false });
       const data = await response.json().catch(() => null);
 
       if (!response.ok || !data?.ok) {

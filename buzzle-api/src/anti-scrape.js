@@ -3,10 +3,12 @@ import { config } from "./config.js";
 import { AppError } from "./errors.js";
 
 // ============================================================================
-// Logika Trio Anti-Scrape:
+// Logika Multi-Lapis Anti-Scrape:
 //   1) Honeypot (/api/feed) -> auto-ban IP 6 jam
-//   2) Guard Fetch/Headless + IP/UA-bound session token + min dwell time
-//   3) Tight rate/cooldown + strike escalation (3 pelanggaran -> auto-ban 1 jam)
+//   2) Strict Browser & Fetch Metadata + HttpOnly SameSite=Strict cookie + IP/UA session
+//   3) Dynamic SHA-256 Proof-of-Work terikat session + URL (X-Buzzle-Proof)
+//   4) Cloudflare Turnstile server-side siteverify (X-Turnstile-Token)
+//   5) Cooldown + strike escalation (3 pelanggaran -> auto-ban 1 jam)
 // ============================================================================
 
 const HONEYPOT_BAN_MS = 6 * 60 * 60 * 1000;
@@ -16,16 +18,22 @@ const STRIKE_THRESHOLD = 3;
 const MAX_BANNED_IPS = 5000;
 
 const SESSION_TTL_MS = 5 * 60 * 1000;
+const TURNSTILE_REPLAY_TTL_MS = 6 * 60 * 1000;
+const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+const TURNSTILE_TIMEOUT_MS = 6000;
+const SESSION_COOKIE_NAME = "bz_sid";
 const MIN_DWELL_MS = 600; // Bot/headless langsung tembak < 600ms setelah buka halaman
 const RESOLVE_COOLDOWN_MS = 2500; // Minimal jeda 2.5 detik antar /api/resolve per IP
 
 const BOT_UA_RE =
   /headlesschrome|playwright|puppeteer|selenium|phantomjs|webdriver|curl\/|wget\/|python-requests|python-urllib|httpx|aiohttp|axios\/|go-http-client|node-fetch|undici|scrapy|httpie|libwww-perl|java\/|okhttp|postmanruntime|insomnia/i;
+const POW_NONCE_RE = /^[0-9a-zA-Z_-]{1,32}$/;
 
 const bannedIps = new Map(); // ip -> { until, reason }
 const strikes = new Map(); // ip -> { count, resetAt }
 const lastResolveAt = new Map(); // ip -> timestamp
 const usedNonces = new Map(); // nonce -> exp
+const usedTurnstileTokens = new Map(); // tokenHash -> exp
 
 let sweeper = null;
 function ensureSweeper() {
@@ -36,6 +44,7 @@ function ensureSweeper() {
     for (const [k, v] of strikes) if (v.resetAt <= now) strikes.delete(k);
     for (const [k, v] of lastResolveAt) if (now - v > 60_000) lastResolveAt.delete(k);
     for (const [k, v] of usedNonces) if (v <= now) usedNonces.delete(k);
+    for (const [k, v] of usedTurnstileTokens) if (v <= now) usedTurnstileTokens.delete(k);
   }, 60_000);
   sweeper.unref();
 }
@@ -44,7 +53,7 @@ export function clientIp(req) {
   return String(req.ip || "").replace(/^::ffff:/i, "");
 }
 
-function uaHash(ua) {
+export function uaHash(ua) {
   return crypto
     .createHash("sha256")
     .update(String(ua || "").trim())
@@ -57,6 +66,42 @@ function signPayload(data) {
     .createHmac("sha256", config.tokenSecret)
     .update(`sess:${data}`)
     .digest("base64url");
+}
+
+function timingSafeEqualStr(a, b) {
+  const bufA = Buffer.from(String(a || ""));
+  const bufB = Buffer.from(String(b || ""));
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
+function getCookie(req, name) {
+  const header = String(req.get("cookie") || "");
+  if (!header) return "";
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 1) continue;
+    if (part.slice(0, eq).trim() === name) {
+      return part.slice(eq + 1).trim();
+    }
+  }
+  return "";
+}
+
+function isHttpsRequest(req) {
+  return Boolean(req.secure || String(req.get("x-forwarded-proto") || "").toLowerCase() === "https");
+}
+
+function hasLeadingZeroBits(buf, bits) {
+  const fullBytes = Math.floor(bits / 8);
+  const remBits = bits % 8;
+  for (let i = 0; i < fullBytes; i += 1) {
+    if (buf[i] !== 0) return false;
+  }
+  if (remBits > 0) {
+    const mask = 0xff << (8 - remBits);
+    if ((buf[fullBytes] & mask) !== 0) return false;
+  }
+  return true;
 }
 
 export function isBanned(ip) {
@@ -104,7 +149,10 @@ export function assertNotBanned(ip) {
   }
 }
 
-export function assertBrowserRequest(req, { requireCors = false, requireOrigin = true } = {}) {
+export function assertBrowserRequest(
+  req,
+  { requireCors = false, requireOrigin = true, requireFetchMetadata = false } = {}
+) {
   const ip = clientIp(req);
   assertNotBanned(ip);
 
@@ -141,38 +189,52 @@ export function assertBrowserRequest(req, { requireCors = false, requireOrigin =
     }
   }
 
-  // Cek Sec-Fetch-* header bila ada (browser modern selalu mengirimkannya;
-  // request fetch lintas-situs atau headless misconfigured langsung tertolak).
+  // Cek Sec-Fetch-* header (wajib bila requireFetchMetadata=true).
   const secSite = String(req.get("sec-fetch-site") || "").toLowerCase();
   const secMode = String(req.get("sec-fetch-mode") || "").toLowerCase();
-  if (secSite && secSite !== "same-origin") {
+  if (requireFetchMetadata ? secSite !== "same-origin" : Boolean(secSite) && secSite !== "same-origin") {
     recordStrike(ip, "cross_site");
     throw new AppError("BLOCKED");
   }
-  if (requireCors && secMode && secMode !== "cors") {
+  if (requireCors && (requireFetchMetadata ? secMode !== "cors" : Boolean(secMode) && secMode !== "cors")) {
     recordStrike(ip, "bad_mode");
     throw new AppError("BLOCKED");
   }
 }
 
-export function issueSessionToken(req) {
+export function issueSessionToken(req, res, { verified = false } = {}) {
   ensureSweeper();
   const ip = clientIp(req);
-  assertBrowserRequest(req, { requireCors: true, requireOrigin: true });
+  assertBrowserRequest(req, { requireCors: true, requireOrigin: true, requireFetchMetadata: true });
 
   const iat = Date.now();
   const nonce = crypto.randomBytes(12).toString("base64url");
+  const ver = verified ? "v1" : "v0";
   const uah = uaHash(req.get("user-agent"));
-  const payload = `${nonce}.${iat}.${uah}.${ip}`;
+  const payload = `${nonce}.${iat}.${ver}.${uah}.${ip}`;
   const sig = signPayload(payload);
+  const cookieVal = signPayload(`ck:${payload}`).slice(0, 32);
+
+  if (res) {
+    res.cookie(SESSION_COOKIE_NAME, cookieVal, {
+      httpOnly: true,
+      secure: isHttpsRequest(req),
+      sameSite: "strict",
+      path: "/api",
+      maxAge: SESSION_TTL_MS,
+    });
+  }
+
   return {
-    token: `${nonce}.${iat}.${sig}`,
-    minDwellMs: MIN_DWELL_MS,
+    token: `${nonce}.${iat}.${ver}.${sig}`,
+    minDwellMs: verified ? 0 : MIN_DWELL_MS,
     ttlMs: SESSION_TTL_MS,
+    verified,
+    pow: { difficulty: config.powDifficulty },
   };
 }
 
-export function verifySessionToken(req) {
+export function verifySessionToken(req, targetUrl = "") {
   ensureSweeper();
   const ip = clientIp(req);
   const raw = String(req.get("x-buzzle-session") || "").trim();
@@ -182,11 +244,26 @@ export function verifySessionToken(req) {
   }
 
   const parts = raw.split(".");
-  if (parts.length !== 3) {
+  let nonce;
+  let iatStr;
+  let ver;
+  let sig;
+  let legacy = false;
+  if (parts.length === 4) {
+    [nonce, iatStr, ver, sig] = parts;
+    if (ver !== "v0" && ver !== "v1") {
+      recordStrike(ip, "bad_session_ver");
+      throw new AppError("BLOCKED");
+    }
+  } else if (parts.length === 3) {
+    [nonce, iatStr, sig] = parts;
+    ver = "v0";
+    legacy = true;
+  } else {
     recordStrike(ip, "bad_session_fmt");
     throw new AppError("BLOCKED");
   }
-  const [nonce, iatStr, sig] = parts;
+
   const iat = Number(iatStr);
   if (!nonce || !Number.isSafeInteger(iat)) {
     recordStrike(ip, "bad_session_iat");
@@ -199,18 +276,40 @@ export function verifySessionToken(req) {
   }
 
   const uah = uaHash(req.get("user-agent"));
-  const expected = signPayload(`${nonce}.${iat}.${uah}.${ip}`);
-  const sigBuf = Buffer.from(sig);
-  const expBuf = Buffer.from(expected);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+  const payload = legacy ? `${nonce}.${iat}.${uah}.${ip}` : `${nonce}.${iat}.${ver}.${uah}.${ip}`;
+  const expectedSig = signPayload(payload);
+  if (!timingSafeEqualStr(sig, expectedSig)) {
     recordStrike(ip, "bad_session_sig");
     throw new AppError("BLOCKED");
   }
 
-  // Headless/bot yang langsung menembak < 600ms setelah buka halaman ditolak.
-  if (now - iat < MIN_DWELL_MS) {
+  // Cookie HttpOnly SameSite=Strict wajib cocok dengan sesi yang diterbitkan.
+  const cookieVal = getCookie(req, SESSION_COOKIE_NAME);
+  const expectedCookie = signPayload(`ck:${payload}`).slice(0, 32);
+  if (!cookieVal || !timingSafeEqualStr(cookieVal, expectedCookie)) {
+    recordStrike(ip, "bad_session_cookie");
+    throw new AppError("BLOCKED");
+  }
+
+  // Sesi belum terverifikasi Turnstile wajib memenuhi min dwell time.
+  if (ver !== "v1" && now - iat < MIN_DWELL_MS) {
     recordStrike(ip, "too_fast");
-    throw new AppError("RATE_LIMITED");
+    throw new AppError("BLOCKED");
+  }
+
+  // Proof-of-Work SHA-256 terikat token sesi + URL target.
+  const proof = String(req.get("x-buzzle-proof") || "").trim();
+  if (!targetUrl || !POW_NONCE_RE.test(proof)) {
+    recordStrike(ip, "missing_pow");
+    throw new AppError("BLOCKED");
+  }
+  const digest = crypto
+    .createHash("sha256")
+    .update(`${raw}:${targetUrl}:${proof}`)
+    .digest();
+  if (!hasLeadingZeroBits(digest, config.powDifficulty)) {
+    recordStrike(ip, "bad_pow");
+    throw new AppError("BLOCKED");
   }
 
   // Single-use nonce: mencegah replay token yang sama oleh scraper.
@@ -226,4 +325,55 @@ export function verifySessionToken(req) {
     throw new AppError("RATE_LIMITED");
   }
   lastResolveAt.set(ip, now);
+
+  return { verified: ver === "v1" };
+}
+
+export async function verifyTurnstile(req, expectedAction = "resolve") {
+  if (!config.turnstileSecret) return;
+  ensureSweeper();
+  const ip = clientIp(req);
+  const token = String(req.get("x-turnstile-token") || "").trim();
+  if (!token || token.length < 20 || token.length > 2048) {
+    recordStrike(ip, "missing_turnstile");
+    throw new AppError("BLOCKED");
+  }
+
+  const tokenHash = crypto.createHash("sha256").update(token).digest("base64url");
+  if (usedTurnstileTokens.has(tokenHash)) {
+    recordStrike(ip, "replay_turnstile");
+    throw new AppError("BLOCKED");
+  }
+  usedTurnstileTokens.set(tokenHash, Date.now() + TURNSTILE_REPLAY_TTL_MS);
+
+  let data = null;
+  try {
+    const body = new URLSearchParams({
+      secret: config.turnstileSecret,
+      response: token,
+      remoteip: ip,
+    });
+    const response = await fetch(TURNSTILE_VERIFY_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body,
+      signal: AbortSignal.timeout(TURNSTILE_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`turnstile_http_${response.status}`);
+    data = await response.json();
+  } catch {
+    // Fail-closed saat Cloudflare tidak terjangkau, tanpa menambah strike user.
+    throw new AppError("BLOCKED");
+  }
+
+  const hostOk =
+    config.allowedHosts.size === 0 ||
+    (typeof data?.hostname === "string" &&
+      config.allowedHosts.has(data.hostname.toLowerCase()));
+  const actionOk = !expectedAction || data?.action === expectedAction;
+
+  if (data?.success !== true || !hostOk || !actionOk) {
+    recordStrike(ip, "bad_turnstile");
+    throw new AppError("BLOCKED");
+  }
 }

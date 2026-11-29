@@ -68,6 +68,8 @@ export const config = {
   host: process.env.HOST || "127.0.0.1",
   port: positiveNumber(process.env.PORT, 4000),
   tokenSecret: process.env.TOKEN_SECRET || "",
+  turnstileSecret: String(process.env.TURNSTILE_SECRET_KEY || "").trim(),
+  powDifficulty: Math.min(22, Math.max(12, Math.floor(positiveNumber(process.env.POW_DIFFICULTY, 12)))),
   allowedOrigins: allowed.origins,
   allowedHosts: allowed.hosts,
   tokenTtlMs: 10 * 60 * 1000,
