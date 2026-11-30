@@ -15,6 +15,9 @@ import * as ytScraper from "./scrapers/yt.js";
 import * as soundcloudScraper from "./scrapers/soundcloud.js";
 import * as bilibiliScraper from "./scrapers/bilibili.js";
 import { cacheGet, cacheSet } from "./resolve-cache.js";
+import { logApiEvent } from "./logger.js";
+import { createOpsRouter } from "./ops.js";
+import { startHealthCron } from "./health.js";
 import {
   assertBrowserRequest,
   assertNotBanned,
@@ -103,11 +106,17 @@ const MIME = {
   gz: "application/gzip",
 };
 
-function log(event, platform, status, ms, reason) {
+function log(req, event, platform, status, ms, reason) {
   // Tidak pernah mencatat URL lengkap, cookie, atau token.
-  const entry = { t: new Date().toISOString(), event, platform, status, ms };
-  if (reason) entry.reason = reason;
-  console.log(JSON.stringify(entry));
+  logApiEvent({
+    event,
+    platform,
+    status,
+    ms,
+    ip: req ? clientIp(req) : "-",
+    ua: req ? req.get("user-agent") : "-",
+    reason,
+  });
 }
 
 function internalReason(error) {
@@ -499,13 +508,14 @@ export function createApp() {
   app.all("/api/feed", (req, res) => {
     const ip = clientIp(req);
     banIp(ip, undefined, "honeypot_feed");
-    log("honeypot", "feed", "BANNED", 0);
+    log(req, "honeypot", "feed", "BANNED", 0, "honeypot_feed");
     res.status(403).json(errorBody("BLOCKED"));
   });
 
   // 2) Handshake sesi browser untuk mencegah direct fetch / headless burst.
   // POST /api/session memverifikasi Turnstile di latar belakang agar /api/resolve 0ms delay.
   app.post("/api/session", sessionLimiter, async (req, res) => {
+    const started = Date.now();
     try {
       assertBrowserRequest(req, { requireCors: true, requireOrigin: true, requireFetchMetadata: true });
       await verifyTurnstile(req, "resolve");
@@ -514,17 +524,20 @@ export function createApp() {
       res.json({ ok: true, ...session });
     } catch (error) {
       const appError = toAppError(error);
+      log(req, "session", "auth", appError.code, Date.now() - started, appError.reason);
       res.status(HTTP_STATUS[appError.code]).json(errorBody(appError.code));
     }
   });
 
   app.get("/api/session", sessionLimiter, (req, res) => {
+    const started = Date.now();
     try {
       const session = issueSessionToken(req, res, { verified: false });
       res.setHeader("Cache-Control", "no-store");
       res.json({ ok: true, ...session });
     } catch (error) {
       const appError = toAppError(error);
+      log(req, "session", "auth", appError.code, Date.now() - started, appError.reason);
       res.status(HTTP_STATUS[appError.code]).json(errorBody(appError.code));
     }
   });
@@ -603,9 +616,10 @@ export function createApp() {
         res.status(HTTP_STATUS[appError.code]).json(errorBody(appError.code));
       }
       if (status === "INTERNAL") reason = internalReason(error);
+      else if (appError.reason) reason = appError.reason;
     } finally {
       release?.();
-      log("resolve", platform, status, Date.now() - started, reason);
+      log(req, "resolve", platform, status, Date.now() - started, reason);
     }
   });
 
@@ -679,9 +693,10 @@ export function createApp() {
         res.destroy();
       }
       if (status === "INTERNAL") reason = internalReason(error);
+      else if (appError.reason) reason = appError.reason;
     } finally {
       deadline?.done();
-      log("thumb", platform, status, Date.now() - started, reason);
+      log(req, "thumb", platform, status, Date.now() - started, reason);
     }
   });
 
@@ -902,7 +917,7 @@ export function createApp() {
       if (onClose) res.off("close", onClose);
       if (timer) clearTimeout(timer);
       release?.();
-      log("stream", platform, status, Date.now() - started);
+      log(req, "stream", platform, status, Date.now() - started);
     }
   });
 
@@ -975,12 +990,13 @@ export function createApp() {
         res.destroy();
       }
       if (status === "INTERNAL") reason = internalReason(error);
+      else if (appError.reason) reason = appError.reason;
     } finally {
       opened?.body?.destroy?.();
       opened?.cleanup?.();
       deadline?.done?.();
       release?.();
-      log("download", platform, status, Date.now() - started, reason);
+      log(req, "download", platform, status, Date.now() - started, reason);
     }
   });
 
@@ -994,6 +1010,9 @@ export function createApp() {
       })),
     });
   });
+
+  app.use("/api/ops", createOpsRouter());
+  startHealthCron();
 
   app.use((_req, res) => {
     res.status(404).json(errorBody("INVALID_URL"));

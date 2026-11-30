@@ -125,6 +125,26 @@ export function banIp(ip, durationMs = HONEYPOT_BAN_MS, reason = "honeypot") {
   }
 }
 
+export function unbanIp(ip) {
+  const clean = String(ip || "").trim().replace(/^::ffff:/i, "");
+  if (!clean) return false;
+  strikes.delete(clean);
+  return bannedIps.delete(clean);
+}
+
+export function listBannedIps() {
+  const now = Date.now();
+  const list = [];
+  for (const [ip, entry] of bannedIps) {
+    if (entry.until <= now) {
+      bannedIps.delete(ip);
+      continue;
+    }
+    list.push({ ip, reason: entry.reason, until: entry.until });
+  }
+  return list.sort((a, b) => b.until - a.until);
+}
+
 export function recordStrike(ip, reason = "suspicious") {
   if (!ip) return false;
   ensureSweeper();
@@ -144,8 +164,9 @@ export function recordStrike(ip, reason = "suspicious") {
 }
 
 export function assertNotBanned(ip) {
-  if (isBanned(ip)) {
-    throw new AppError("BLOCKED");
+  const entry = isBanned(ip);
+  if (entry) {
+    throw new AppError("BLOCKED", `banned:${entry.reason}`);
   }
 }
 
@@ -159,14 +180,14 @@ export function assertBrowserRequest(
   const ua = String(req.get("user-agent") || "").trim();
   if (!ua || ua.length < 20 || BOT_UA_RE.test(ua)) {
     recordStrike(ip, "bot_ua");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "bot_ua");
   }
 
   // Browser asli selalu mengirim Accept-Language.
   const acceptLang = String(req.get("accept-language") || "").trim();
   if (!acceptLang) {
     recordStrike(ip, "no_accept_lang");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "no_accept_lang");
   }
 
   // Cek Origin / Referer harus same-origin (buzzle.dpdns.org).
@@ -185,7 +206,7 @@ export function assertBrowserRequest(
     }
     if (!ok) {
       recordStrike(ip, "bad_origin");
-      throw new AppError("BLOCKED");
+      throw new AppError("BLOCKED", "bad_origin");
     }
   }
 
@@ -194,11 +215,11 @@ export function assertBrowserRequest(
   const secMode = String(req.get("sec-fetch-mode") || "").toLowerCase();
   if (requireFetchMetadata ? secSite !== "same-origin" : Boolean(secSite) && secSite !== "same-origin") {
     recordStrike(ip, "cross_site");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "cross_site");
   }
   if (requireCors && (requireFetchMetadata ? secMode !== "cors" : Boolean(secMode) && secMode !== "cors")) {
     recordStrike(ip, "bad_mode");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "bad_mode");
   }
 }
 
@@ -240,7 +261,7 @@ export function verifySessionToken(req, targetUrl = "") {
   const raw = String(req.get("x-buzzle-session") || "").trim();
   if (!raw || raw.length > 200) {
     recordStrike(ip, "missing_session");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "missing_session");
   }
 
   const parts = raw.split(".");
@@ -253,7 +274,7 @@ export function verifySessionToken(req, targetUrl = "") {
     [nonce, iatStr, ver, sig] = parts;
     if (ver !== "v0" && ver !== "v1") {
       recordStrike(ip, "bad_session_ver");
-      throw new AppError("BLOCKED");
+      throw new AppError("BLOCKED", "bad_session_ver");
     }
   } else if (parts.length === 3) {
     [nonce, iatStr, sig] = parts;
@@ -261,18 +282,18 @@ export function verifySessionToken(req, targetUrl = "") {
     legacy = true;
   } else {
     recordStrike(ip, "bad_session_fmt");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "bad_session_fmt");
   }
 
   const iat = Number(iatStr);
   if (!nonce || !Number.isSafeInteger(iat)) {
     recordStrike(ip, "bad_session_iat");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "bad_session_iat");
   }
 
   const now = Date.now();
   if (now - iat > SESSION_TTL_MS || iat > now + 5_000) {
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "session_expired");
   }
 
   const uah = uaHash(req.get("user-agent"));
@@ -280,7 +301,7 @@ export function verifySessionToken(req, targetUrl = "") {
   const expectedSig = signPayload(payload);
   if (!timingSafeEqualStr(sig, expectedSig)) {
     recordStrike(ip, "bad_session_sig");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "bad_session_sig");
   }
 
   // Cookie HttpOnly SameSite=Strict wajib cocok dengan sesi yang diterbitkan.
@@ -288,20 +309,20 @@ export function verifySessionToken(req, targetUrl = "") {
   const expectedCookie = signPayload(`ck:${payload}`).slice(0, 32);
   if (!cookieVal || !timingSafeEqualStr(cookieVal, expectedCookie)) {
     recordStrike(ip, "bad_session_cookie");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "bad_session_cookie");
   }
 
   // Sesi belum terverifikasi Turnstile wajib memenuhi min dwell time.
   if (ver !== "v1" && now - iat < MIN_DWELL_MS) {
     recordStrike(ip, "too_fast");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "too_fast");
   }
 
   // Proof-of-Work SHA-256 terikat token sesi + URL target.
   const proof = String(req.get("x-buzzle-proof") || "").trim();
   if (!targetUrl || !POW_NONCE_RE.test(proof)) {
     recordStrike(ip, "missing_pow");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "missing_pow");
   }
   const digest = crypto
     .createHash("sha256")
@@ -309,20 +330,20 @@ export function verifySessionToken(req, targetUrl = "") {
     .digest();
   if (!hasLeadingZeroBits(digest, config.powDifficulty)) {
     recordStrike(ip, "bad_pow");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "bad_pow");
   }
 
   // Single-use nonce: mencegah replay token yang sama oleh scraper.
   if (usedNonces.has(nonce)) {
     recordStrike(ip, "replay_session");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "replay_session");
   }
   usedNonces.set(nonce, iat + SESSION_TTL_MS);
 
   // Cooldown antar resolve per IP untuk meredam burst fetch/headless.
   const prev = lastResolveAt.get(ip) || 0;
   if (now - prev < RESOLVE_COOLDOWN_MS) {
-    throw new AppError("RATE_LIMITED");
+    throw new AppError("RATE_LIMITED", "cooldown");
   }
   lastResolveAt.set(ip, now);
 
@@ -336,13 +357,13 @@ export async function verifyTurnstile(req, expectedAction = "resolve") {
   const token = String(req.get("x-turnstile-token") || "").trim();
   if (!token || token.length < 20 || token.length > 2048) {
     recordStrike(ip, "missing_turnstile");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "missing_turnstile");
   }
 
   const tokenHash = crypto.createHash("sha256").update(token).digest("base64url");
   if (usedTurnstileTokens.has(tokenHash)) {
     recordStrike(ip, "replay_turnstile");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "replay_turnstile");
   }
   usedTurnstileTokens.set(tokenHash, Date.now() + TURNSTILE_REPLAY_TTL_MS);
 
@@ -363,7 +384,7 @@ export async function verifyTurnstile(req, expectedAction = "resolve") {
     data = await response.json();
   } catch {
     // Fail-closed saat Cloudflare tidak terjangkau, tanpa menambah strike user.
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "turnstile_net");
   }
 
   const hostOk =
@@ -374,6 +395,6 @@ export async function verifyTurnstile(req, expectedAction = "resolve") {
 
   if (data?.success !== true || !hostOk || !actionOk) {
     recordStrike(ip, "bad_turnstile");
-    throw new AppError("BLOCKED");
+    throw new AppError("BLOCKED", "bad_turnstile");
   }
 }

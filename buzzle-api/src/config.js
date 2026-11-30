@@ -63,6 +63,15 @@ function parseAllowedOrigins(value) {
 
 const allowed = parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
 
+function parseEmailList(value) {
+  return new Set(
+    String(value || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.includes("@"))
+  );
+}
+
 export const config = {
   rootDir,
   host: process.env.HOST || "127.0.0.1",
@@ -70,6 +79,10 @@ export const config = {
   tokenSecret: process.env.TOKEN_SECRET || "",
   turnstileSecret: String(process.env.TURNSTILE_SECRET_KEY || "").trim(),
   powDifficulty: Math.min(22, Math.max(12, Math.floor(positiveNumber(process.env.POW_DIFFICULTY, 12)))),
+  googleClientId: String(process.env.GOOGLE_CLIENT_ID || "").trim(),
+  googleClientSecret: String(process.env.GOOGLE_CLIENT_SECRET || "").trim(),
+  adminEmails: parseEmailList(process.env.ADMIN_EMAILS),
+  opsPath: String(process.env.OPS_PATH || "/ops-buzzle").trim() || "/ops-buzzle",
   allowedOrigins: allowed.origins,
   allowedHosts: allowed.hosts,
   tokenTtlMs: 10 * 60 * 1000,

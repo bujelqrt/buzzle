@@ -12,10 +12,11 @@ export const HTTP_STATUS = {
 };
 
 export class AppError extends Error {
-  constructor(code) {
+  constructor(code, reason = null) {
     super(code);
     this.name = "AppError";
     this.code = code in HTTP_STATUS ? code : "INTERNAL";
+    this.reason = reason;
   }
 }
 
